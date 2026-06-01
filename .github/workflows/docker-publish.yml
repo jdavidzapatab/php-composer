@@ -62,6 +62,15 @@ jobs:
         run: |
           docker run --rm --entrypoint php davidzapata/php-composer:test-${{ matrix.php_version }} -v
           docker run --rm --entrypoint composer davidzapata/php-composer:test-${{ matrix.php_version }} --version
+          # Verify extensions are successfully loaded (only for 8.2+)
+          if [ "${{ matrix.php_version }}" != "5.6" ]; then
+            echo "Verifying extension loads..."
+            docker run --rm --entrypoint php davidzapata/php-composer:test-${{ matrix.php_version }} -m | grep -q "^gd$"
+            docker run --rm --entrypoint php davidzapata/php-composer:test-${{ matrix.php_version }} -m | grep -q "^zip$"
+            docker run --rm --entrypoint php davidzapata/php-composer:test-${{ matrix.php_version }} -m | grep -q "^mongodb$"
+            docker run --rm --entrypoint php davidzapata/php-composer:test-${{ matrix.php_version }} -m | grep -q "^pdo_pgsql$"
+            echo "All extensions loaded successfully!"
+          fi
 
       - name: Docker Scout Quickview
         uses: docker/scout-action@v1

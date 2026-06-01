@@ -38,7 +38,7 @@ COPY --from=builder /usr/local/etc/php/conf.d/docker-php-ext-* /opt/php-8.4/etc/
 # Install runtime dependencies for the extensions and cleanup
 RUN set -eux; \
     apt-get update; \
-    apt-get upgrade -y; \
+    apt-get install -y --fix-broken; \
     apt-get install -y --no-install-recommends \
         libfreetype6 \
         libjpeg62-turbo \
@@ -51,22 +51,24 @@ RUN set -eux; \
         libxml2 \
         libsnappy1v5 \
     ; \
-    echo "deb http://deb.debian.org/debian sid main" > /etc/apt/sources.list.d/sid.list; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends -t sid libnghttp2-14 tar libpng16-16t64; \
-    rm -f /etc/apt/sources.list.d/sid.list; \
-    apt-get update; \
-    rm -f /var/lib/dpkg/status.d/libnghttp2-14 /var/lib/dpkg/status.d/tar /var/lib/dpkg/status.d/openssl; \
     rm -f /opt/php-8.4/etc/php/conf.d/docker-php-ext-sodium.ini; \
     rm -f /opt/php-8.4/etc/php/conf.d/docker-php-ext-opcache.ini; \
+    apt-get purge -y g++ g++-14 g++-aarch64-linux-gnu g++-14-aarch64-linux-gnu libtool libstdc++-14-dev libc6-dev linux-libc-dev; \
+    apt-get autoremove -y; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /usr/share/doc/* /usr/share/man/*
 
 WORKDIR /var/www
-COPY . /var/www
+COPY --chown=nonroot:nonroot . /var/www
 VOLUME /var/www
 
+# Use non-root user
+USER nonroot
+
 EXPOSE 80 8000
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD php -v || exit 1
 
 ENTRYPOINT []
 CMD ["bash"]
