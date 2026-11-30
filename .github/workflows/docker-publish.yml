@@ -1,4 +1,4 @@
-name: Docker Build and Publish
+name: Build, Test, Scan, and Publish
 
 on:
   push:
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php_version: ["5.6", "8.2", "8.4", "8.5"]
+        php_version: ["5.6", "8.2", "8.4", "8.5", "8.6"]
 
     steps:
       - name: Checkout repository
@@ -22,7 +22,7 @@ jobs:
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
-      - name: Set up Docker Buildx
+      - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
 
       - name: Login to Docker Hub
@@ -32,14 +32,6 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Login to DHI
-        if: matrix.php_version != '5.6'
-        uses: docker/login-action@v3
-        with:
-          registry: dhi.io
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DHI_TOKEN }}
-
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -47,10 +39,10 @@ jobs:
           images: davidzapata/php-composer
           tags: |
             type=raw,value=${{ matrix.php_version }}
-            type=raw,value=latest,enable=${{ matrix.php_version == '8.5' }}
+            type=raw,value=latest,enable=${{ matrix.php_version == '8.6' }}
 
       - name: Build and Load for Testing
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v6
         with:
           context: ./${{ matrix.php_version }}
           load: true
@@ -58,38 +50,49 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Test PHP and Composer
+      - name: Test PHP, Composer, Git, and Extensions
         run: |
-          docker run --rm --entrypoint php davidzapata/php-composer:test-${{ matrix.php_version }} -v
-          docker run --rm --entrypoint composer davidzapata/php-composer:test-${{ matrix.php_version }} --version
-          # Verify extensions are successfully loaded (only for 8.2+)
-          if [ "${{ matrix.php_version }}" != "5.6" ]; then
-            echo "Verifying extension loads..."
-            docker run --rm --entrypoint php davidzapata/php-composer:test-${{ matrix.php_version }} -m | grep -q "^gd$"
-            docker run --rm --entrypoint php davidzapata/php-composer:test-${{ matrix.php_version }} -m | grep -q "^zip$"
-            docker run --rm --entrypoint php davidzapata/php-composer:test-${{ matrix.php_version }} -m | grep -q "^mongodb$"
-            docker run --rm --entrypoint php davidzapata/php-composer:test-${{ matrix.php_version }} -m | grep -q "^pdo_pgsql$"
-            echo "All extensions loaded successfully!"
+          IMAGE="davidzapata/php-composer:test-${{ matrix.php_version }}"
+          docker run --rm "$IMAGE" php -v
+          docker run --rm "$IMAGE" composer --version
+          docker run --rm "$IMAGE" git --version
+
+          # Verify non-root user and clean /var/www
+          test "$(docker run --rm "$IMAGE" id -u)" != "0"
+          ! docker run --rm "$IMAGE" test -e /var/www/Dockerfile
+
+          # Verify all required PHP extensions
+          MODS="$(docker run --rm "$IMAGE" php -m)"
+          for ext in intl gd zip bcmath pdo_mysql pdo_pgsql soap redis pcntl mongodb sockets; do
+            echo "$MODS" | grep -qx "$ext" || { echo "Missing extension: $ext"; exit 1; }
+          done
+
+          # Verify ext-intl full locale support
+          docker run --rm "$IMAGE" php -r 'exit((new NumberFormatter("es_CO", NumberFormatter::CURRENCY))->formatCurrency(1234.5, "COP") ? 0 : 1);'
+
+          if [ "${{ matrix.php_version }}" = "5.6" ]; then
+            echo "$MODS" | grep -qx "mcrypt" || { echo "Missing extension: mcrypt"; exit 1; }
+          else
+            # Xdebug must be disabled by default and loadable on demand
+            ! echo "$MODS" | grep -qi "xdebug"
+            docker run --rm "$IMAGE" php -dzend_extension=xdebug -m | grep -qi "xdebug"
           fi
+          echo "All functional tests passed!"
 
-      - name: Docker Scout Quickview
-        uses: docker/scout-action@v1
-        continue-on-error: true
+      - name: Vulnerability Scan (Trivy)
+        uses: aquasecurity/trivy-action@0.30.0
         with:
-          command: quickview
-          image: davidzapata/php-composer:test-${{ matrix.php_version }}
-
-      - name: Docker Scout Scan
-        uses: docker/scout-action@v1
-        with:
-          command: cves
-          image: davidzapata/php-composer:test-${{ matrix.php_version }}
-          only-fixed: true
-          exit-code: true
+          image-ref: davidzapata/php-composer:test-${{ matrix.php_version }}
+          format: table
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH,MEDIUM,LOW
+          # Legacy PHP 5.6 runs on EOL Alpine 3.8; report only without blocking
+          exit-code: ${{ matrix.php_version == '5.6' && '0' || '1' }}
 
       - name: Build and Push Multi-platform
         if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v6
         with:
           context: ./${{ matrix.php_version }}
           platforms: linux/amd64,linux/arm64

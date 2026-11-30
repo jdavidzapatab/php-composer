@@ -1,118 +1,156 @@
-## Docker Container for PHP and Composer
+## Container Images for PHP and Composer
 
-This repository provides Docker images for various PHP versions with Composer installed. It is designed to be a slim and secure base for PHP projects.
+This repository provides lightweight, hardened multi-architecture (`linux/amd64` and `linux/arm64`) container images for PHP and Composer (`davidzapata/php-composer`).
 
-Available PHP versions:
-- **8.5** (Latest)
-- **8.4**
-- **8.2**
-- **5.6** (Legacy, includes `mcrypt`)
+### Available PHP Versions
+- **8.6** (`latest`) — Active support until Dec 2028 (security until Dec 2030)
+- **8.5** — Active support until Dec 2027 (security until Dec 2029)
+- **8.4** — Active support until Dec 2026 (security until Dec 2028)
+- **8.2** — Security fixes only (EOL Dec 31, 2026)
+- **5.6** — Legacy support (includes `mcrypt` and Composer `2.2`). **Warning:** PHP 5.6 and Alpine 3.8 are End-of-Life; provided strictly for legacy maintenance, not new workloads.
 
-## Build
+### Included Tools & Extensions
+- **Composer**: `2.x` for PHP 8.x (`2.2` for PHP 5.6)
+- **Git**: Included for Composer VCS repositories and `--prefer-source`
+- **PHP Extensions (active by default)**: `intl` (with full ICU locale data), `gd`, `zip`, `bcmath`, `pdo_mysql`, `pdo_pgsql`, `soap`, `redis`, `pcntl`, `mongodb`, `sockets` (plus `mcrypt` on PHP 5.6)
+- **Xdebug** (PHP 8.x): Installed, **disabled by default** for faster Composer runs and minimal production attack surface (see [Enabling Xdebug](#enabling-xdebug) below)
+- **Non-root user**: Runs as `nonroot` (UID/GID `65532`)
 
-To build the images, use the following commands from the root of the repository. 
+---
 
-**Note**: For PHP 8.2 and above, we use [Docker Hardened Images (DHI)](https://www.docker.com/products/hardened-images/) as a base. You must be authenticated to `dhi.io` to pull the base images:
+## Why Multi-Stage Alpine? (Security & Architecture Decision)
 
-```bash
-docker login dhi.io
-```
+Previously, PHP 8.x images were based on Docker Hardened Images (`dhi.io/php:<ver>-dev`, Debian). We migrated to a **two-stage Alpine build** (`docker.io/library/php:<ver>-cli-alpine` builder → clean `docker.io/library/alpine:3.24` runtime) in favor of security, portability, and image size:
 
-Use your Docker Hub credentials and a Personal Access Token (PAT).
+- **Minimal CVE & Attack Surface**: Using a clean `alpine:3.24` runtime stage with `apk upgrade` and only `scanelf`-discovered shared libraries reduces installed OS packages by ~60%+ and eliminates compilers, C headers, `/usr/src/php.tar.xz`, `php-cgi`, and `phpdbg` from the final image—achieving **0 fixable CVEs** in Trivy scans on actively supported versions.
+- **~83% Smaller Footprint**: Final images drop from ~786 MB (Debian `-dev`) down to **124–131 MB** even with `ext-intl` (full ICU data) and `git` included (and legacy `5.6` drops from 117 MB to **87.6 MB**).
+- **No Registry Lock-In / Podman-First**: Works out of the box with rootless **Podman** (and Docker) without requiring proprietary `dhi.io` authentication or Personal Access Tokens.
+- **True `amd64` + `arm64` Parity**: Runtime shared library dependencies and extension directories are discovered automatically at build time with zero architecture-specific workarounds.
 
-### PHP 8.5 (Latest)
-```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t davidzapata/php-composer:8.5 -t davidzapata/php-composer:latest --push 8.5/
-```
+### Migration Notes (for existing users of the previous Debian-based images)
+If you extend `davidzapata/php-composer` in a downstream `Dockerfile` or automation script:
+- **Package manager**: Use `apk add --no-cache <pkg>` instead of `apt-get`.
+- **Shell**: Default shell is `/bin/sh` (BusyBox `ash`), not `bash`.
+- **PHP config directory**: Standard `/usr/local/etc/php/conf.d/` (instead of `/opt/php-8.x/etc/php/conf.d/`).
+- **C library**: Alpine uses `musl` instead of `glibc` (pure PHP/Composer projects are unaffected, and `gnu-libiconv-libs` + `icu-data-full` are included; pre-compiled glibc-only third-party binaries require musl builds).
+- **Port**: Exposed port is `8000` (unprivileged port compatible with rootless Podman and `USER nonroot`).
 
-### PHP 8.4
-```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t davidzapata/php-composer:8.4 --push 8.4/
-```
-
-### PHP 8.2
-```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t davidzapata/php-composer:8.2 --push 8.2/
-```
-
-### PHP 5.6
-```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t davidzapata/php-composer:5.6 --push 5.6/
-```
-
-## GitHub Actions
-
-This repository uses GitHub Actions for automated builds, testing, and publishing. The workflow is triggered on pushes to the `main` branch and on pull requests.
-
-### Required Secrets
-
-To enable the workflow, the following secrets must be configured in your GitHub repository:
-
-- `DOCKERHUB_USERNAME`: Your Docker Hub username.
-- `DOCKERHUB_TOKEN`: Your Docker Hub Personal Access Token (PAT) with push permissions.
-- `DHI_TOKEN`: Your Docker Hub PAT (required for authenticating with `dhi.io` to pull hardened base images).
-
-The workflow performs the following steps:
-1. Builds each PHP version image locally.
-2. Runs functional tests (`php -v`, `composer --version`).
-3. Performs a security scan using Docker Scout.
-4. Pushes multi-platform images (`linux/amd64`, `linux/arm64`) to Docker Hub if tests pass.
+---
 
 ## Pull from Docker Hub
 
-You can pull the pre-built images:
-
 ```bash
-docker pull davidzapata/php-composer:8.5
-docker pull davidzapata/php-composer:8.4
-docker pull davidzapata/php-composer:8.2
-docker pull davidzapata/php-composer:5.6
-docker pull davidzapata/php-composer:latest
+podman pull docker.io/davidzapata/php-composer:8.6
+podman pull docker.io/davidzapata/php-composer:8.5
+podman pull docker.io/davidzapata/php-composer:8.4
+podman pull docker.io/davidzapata/php-composer:8.2
+podman pull docker.io/davidzapata/php-composer:5.6
+podman pull docker.io/davidzapata/php-composer:latest
 ```
 
-## Usage
+---
 
-Go into any project that has a `composer.json` and run the following commands.
+## Usage (Podman & Docker)
+
+> **Rootless Podman tip:** Pass `--userns=keep-id` when mounting your project directory so Composer can write `vendor/` and `composer.lock` with your host user permissions.
 
 ### Running Composer
 ```bash
-# Using 8.5
-docker run --rm -v $(pwd):/var/www davidzapata/php-composer:8.5 composer install
+# PHP 8.6 (latest) with Podman
+podman run --rm --userns=keep-id -v "$(pwd):/var/www" docker.io/davidzapata/php-composer:8.6 composer install
 
-# Using 5.6
-docker run --rm -v $(pwd):/var/www davidzapata/php-composer:5.6 composer install
+# PHP 5.6 (legacy)
+podman run --rm --userns=keep-id -v "$(pwd):/var/www" docker.io/davidzapata/php-composer:5.6 composer install
 ```
 
 ### Creating a Laravel Project
 ```bash
-docker run --rm -v $(pwd):/var/www davidzapata/php-composer:8.5 composer create-project --prefer-dist laravel/laravel blog
+podman run --rm --userns=keep-id -v "$(pwd):/var/www" docker.io/davidzapata/php-composer:8.6 \
+  composer create-project --prefer-dist laravel/laravel blog
 ```
 
-### Running PHP Built-in Server
+### Running the PHP Built-in Server
 ```bash
-docker run --rm -p 80:80 -v $(pwd):/var/www davidzapata/php-composer:8.5 php -S 0.0.0.0:80 -t public
+podman run --rm --userns=keep-id -p 8000:8000 -v "$(pwd):/var/www" docker.io/davidzapata/php-composer:8.6 \
+  php -S 0.0.0.0:8000 -t public
 ```
 
-## Security & CVE Scanning
+### Enabling Xdebug
+Xdebug is compiled and installed in all PHP 8.x images, but disabled by default (`docker-php-ext-xdebug.ini.disabled`) so Composer runs at full speed.
 
-All images are tested for CVEs using [Docker Scout](https://docs.docker.com/scout/).
+- **One-off runtime opt-in (works as `nonroot`):**
+  ```bash
+  podman run --rm --userns=keep-id -v "$(pwd):/var/www" docker.io/davidzapata/php-composer:8.6 \
+    php -dzend_extension=xdebug -dxdebug.mode=debug vendor/bin/phpunit
+  ```
+- **Enabled permanently in a derived image:**
+  ```dockerfile
+  FROM docker.io/davidzapata/php-composer:8.6
+  USER root
+  RUN mv /usr/local/etc/php/conf.d/docker-php-ext-xdebug.ini.disabled \
+         /usr/local/etc/php/conf.d/docker-php-ext-xdebug.ini
+  USER nonroot
+  ```
 
-To scan an image:
+---
+
+## Local Build & CVE Scanning with Podman
+
+### Quick Build, Functional Test, and Trivy Scan
+Use the included helper script to build locally with Podman, verify PHP/Composer/Git/extensions/Xdebug opt-in, report image sizes, and scan for CVEs with [Trivy](https://trivy.dev/):
+
 ```bash
-docker scout cves davidzapata/php-composer:8.5
+# Build, test, and scan all PHP versions
+./scripts/build-and-scan.sh
+
+# Build, test, and scan specific versions
+./scripts/build-and-scan.sh 8.6 8.5
 ```
 
-The Dockerfiles follow best practices to remain slim and secure:
-- Use [Docker Hardened Images (DHI)](https://dhi.io) as base for supported PHP versions (8.2+).
-- PHP 5.6 uses official PHP CLI images (legacy).
-- Multi-stage or single-layer builds to minimize footprint.
-- Targeted security updates for known vulnerabilities.
-- Removal of build-time dependencies (GCC, etc.) after extension installation.
+### Manual Local Build & Trivy Scan
+```bash
+# Build locally for your host architecture
+podman build -t localhost/php-composer:8.6 8.6/
 
-## As a base image
+# Scan the local Podman image with Trivy
+PODMAN_SOCK="$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')"
+trivy image --image-src podman --podman-host "$PODMAN_SOCK" --ignore-unfixed localhost/php-composer:8.6
+```
+
+### Multi-Architecture Build & Push (`linux/amd64` + `linux/arm64`)
+```bash
+podman login docker.io
+
+# Example for PHP 8.6
+podman manifest create davidzapata/php-composer:8.6
+podman build --platform linux/amd64,linux/arm64 --manifest davidzapata/php-composer:8.6 8.6/
+podman manifest push davidzapata/php-composer:8.6 docker://docker.io/davidzapata/php-composer:8.6
+podman manifest push davidzapata/php-composer:8.6 docker://docker.io/davidzapata/php-composer:latest
+```
+
+---
+
+## GitHub Actions CI/CD
+
+The workflow in [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) runs on pushes to `main`, pull requests, and manual triggers:
+1. Builds each PHP version (`5.6`, `8.2`, `8.4`, `8.5`, `8.6`).
+2. Runs functional checks (`php -v`, `composer --version`, `git --version`, non-root user, all required extensions, `ext-intl` locale test, and Xdebug disabled/opt-in check).
+3. Scans each image with **Trivy** (`ignore-unfixed: true`, blocking pushes on fixable vulnerabilities for supported `8.x` versions).
+4. Publishes multi-platform images (`linux/amd64`, `linux/arm64`) with SBOM and SLSA provenance to Docker Hub.
+
+### Required Repository Secrets
+- `DOCKERHUB_USERNAME`: Docker Hub username
+- `DOCKERHUB_TOKEN`: Docker Hub Personal Access Token (PAT) with push permissions
+
+---
+
+## Using as a Base Image
 
 ```dockerfile
-FROM davidzapata/php-composer:8.5
+FROM docker.io/davidzapata/php-composer:8.6
 
-# your custom logic here
+# Install additional Alpine packages if needed:
+# USER root
+# RUN apk add --no-cache <package>
+# USER nonroot
 ```

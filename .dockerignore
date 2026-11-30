@@ -4,12 +4,16 @@ docker-compose.test.yml
 php-composer.iml
 qodana.yaml
 readme.md
+scripts
 .idea
 .vscode
 .junie
+.agentoutput
+.antigravitycli
 vendor
 node_modules
 5.6
 8.2
 8.4
 8.5
+8.6
